@@ -281,7 +281,8 @@
       gap: 12px;
     }
 
-    .mobile-menu { display: none; }
+    /* .icon-btn의 display:grid보다 우선하도록 선택자를 구체적으로 쓴다. */
+    .icon-btn.mobile-menu { display: none; }
 
     .crumb {
       min-width: 0;
@@ -496,6 +497,20 @@
       background: var(--line);
     }
 
+    /* 섹션 끝의 ---는 섹션 구분선과 겹치므로 숨긴다. */
+    .doc-section > hr:last-child { display: none; }
+
+    .doc-content details {
+      margin: 0 0 18px;
+      padding: 12px 16px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+    }
+    .doc-content summary { cursor: pointer; font-weight: 650; }
+    .doc-content details[open] > summary { margin-bottom: 12px; }
+    .doc-content details > :last-child { margin-bottom: 0; }
+
     /* wide blocks: visual content gets more room than prose */
     .wide-block {
       width: 100%;
@@ -676,6 +691,13 @@
       justify-content: center;
     }
     .diagram-body svg { max-width: 100%; height: auto; }
+    /* 본문용 p 스타일(색·크기·여백)이 mermaid 라벨에 적용되면 글자가 잘리거나 안 보인다. */
+    .doc-content .diagram-body p {
+      margin: 0;
+      color: inherit;
+      font-size: inherit;
+      line-height: inherit;
+    }
     .diagram-body.is-error {
       display: block;
       color: var(--danger-line);
@@ -812,7 +834,7 @@
         background: rgba(0,0,0,.28);
       }
       body.nav-open .mobile-backdrop { display: block; }
-      .mobile-menu { display: grid; }
+      .icon-btn.mobile-menu { display: grid; }
       .loading-bar { left: 0; }
       .loading-bar.on { width: 100%; }
       .topbar-inner { padding: 0 16px; }
@@ -914,22 +936,28 @@
   </div>
 
   <!-- Markdown parser & diagram renderer. Custom UI/CSS/JS is all contained in this single HTML file. -->
-  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <!-- marked는 v16부터 marked.min.js가 없어졌으므로 버전과 경로를 고정한다. -->
+  <script src="https://cdn.jsdelivr.net/npm/marked@18/lib/marked.umd.js"></script>
   <script>
     // 모듈 스크립트(mermaid)는 파싱 완료 후 비동기로 로드되므로,
     // 아래쪽 동기 스크립트가 먼저 실행돼도 준비가 끝날 때까지 기다릴 수 있도록 프라미스를 미리 만들어 둔다.
     let resolveMermaidReady;
     window.mermaidReady = new Promise(resolve => { resolveMermaidReady = resolve; });
+
+    function mermaidConfig() {
+      return {
+        startOnLoad: false,
+        securityLevel: "strict",
+        suppressErrorRendering: true,
+        theme: document.documentElement.dataset.theme === "dark" ? "dark" : "default",
+        fontFamily: "Inter, Pretendard, -apple-system, sans-serif"
+      };
+    }
   </script>
   <script type="module">
     import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
     window.mermaid = mermaid;
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: "strict",
-      theme: document.documentElement.dataset.theme === "dark" ? "dark" : "default",
-      fontFamily: "Inter, Pretendard, -apple-system, sans-serif"
-    });
+    mermaid.initialize(mermaidConfig());
     resolveMermaidReady();
   </script>
   <script>
@@ -945,9 +973,9 @@
       { title: "서버사이드 클라이언트사이드 아키텍처", date: "2026-08-19", file: "2026 08 19 서버사이드 클라이언트사이드 아키텍처.md" },
       { title: "리눅스 배포판 posix", date: "2026-09-09", file: "2026 09 09 리눅스 배포판 posix.md"},
       { title: "sqlite와 서버형 db 구조 비교", date: "2026-09-09", file: "2026 09 09 sqlite와 서버형 db 구조 비교.md"},
-      { title: "2026 10 21 x forwarded for", date: "2026-10-21", file: "2026 10 21 x forwarded for.md"},
-      { title: "2026 10 22 http basic auth", date: "2026-10-22", file: "2026 10 22 http basic auth.md"},
-      { title: "2026 12 27 이메일 보안", date: "2026-12-27", file: "2026 12 27 이메일 보안.md"}
+      { title: "X-Forwarded-For 정리", date: "2026-10-21", file: "2026 10 21 x forwarded for.md"},
+      { title: "HTTP Basic Auth 정리", date: "2026-10-22", file: "2026 10 22 http basic auth.md"},
+      { title: "이메일 보안 정리 (SPF · DKIM · DMARC)", date: "2026-12-27", file: "2026 12 27 이메일 보안.md"}
     ];
 
     const noteNav = document.querySelector("#noteNav");
@@ -971,6 +999,7 @@
     let currentFile = null;
     let scrollObserver = null;
     let mermaidSeq = 0;
+    let loadSeq = 0;
 
     function escapeHtml(value) {
       return String(value).replace(/[&<>"']/g, char => ({
@@ -1024,26 +1053,32 @@
 
     function showLoading(on) {
       loadingBar.classList.toggle("on", on);
-      if (!on) setTimeout(() => { loadingBar.style.width = "0"; }, 220);
     }
 
     async function loadNote(file, { pushHistory = false } = {}) {
       const note = notes.find(item => item.file === file);
       if (!note) throw new Error("목록에 없는 노트입니다.");
 
+      // 노트를 연달아 눌렀을 때 늦게 도착한 이전 요청이 화면을 덮어쓰지 않도록 번호로 구분한다.
+      const seq = ++loadSeq;
+      const isStale = () => seq !== loadSeq;
+
       showLoading(true);
       try {
         const response = await fetch(noteUrl(note.file));
         if (!response.ok) throw new Error(`${note.file} 파일을 불러오지 못했습니다. (${response.status})`);
         const markdown = await response.text();
+        if (isStale()) return;
 
         currentFile = note.file;
         if (pushHistory) history.pushState({ file: note.file }, "", `?note=${encodeURIComponent(note.file)}`);
         renderList(noteSearch.value);
-        await renderDocument(note, markdown);
-        document.body.classList.remove("nav-open");
+        await renderDocument(note, markdown, isStale);
+        if (!isStale()) document.body.classList.remove("nav-open");
+      } catch (error) {
+        if (!isStale()) throw error;
       } finally {
-        showLoading(false);
+        if (!isStale()) showLoading(false);
       }
     }
 
@@ -1069,15 +1104,15 @@
       });
     }
 
+    // GitHub와 같은 규칙으로 만들어, 노트 안의 목차 링크(#...)가 양쪽에서 모두 동작하게 한다.
     function slugify(text, used) {
       const base = text
         .trim()
-        .toLocaleLowerCase("ko")
-        .replace(/<[^>]+>/g, "")
-        .replace(/[^\p{L}\p{N}]+/gu, "-")
-        .replace(/^-+|-+$/g, "") || "section";
+        .toLowerCase()
+        .replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, "")
+        .replace(/\s/g, "-") || "section";
       let slug = base;
-      let i = 2;
+      let i = 1;
       while (used.has(slug)) slug = `${base}-${i++}`;
       used.add(slug);
       return slug;
@@ -1125,7 +1160,7 @@
       return null;
     }
 
-    async function renderDocument(note, markdown) {
+    async function renderDocument(note, markdown, isStale) {
       const { meta: frontmatter, body: markdownBody } = extractFrontmatter(markdown);
       const scratch = document.createElement("div");
       scratch.innerHTML = markdownToHtml(markdownBody);
@@ -1144,6 +1179,10 @@
       const readMin = estimateReadingTime(markdownBody);
       const h2Count = scratch.querySelectorAll("h2").length;
 
+      // 화면에 붙이기 전에 가공을 끝내고, 그 사이 다른 노트를 눌렀다면 버린다.
+      await enhanceDocument(scratch);
+      if (isStale()) return;
+
       articleHero.innerHTML = `
         <div class="eyebrow">${escapeHtml(category)}</div>
         <h1 class="article-title">${escapeHtml(title)}</h1>
@@ -1161,7 +1200,6 @@
       `;
 
       content.replaceChildren(...scratch.childNodes);
-      await enhanceDocument(content);
       buildSections(content);
       buildToc(content);
 
@@ -1173,14 +1211,42 @@
       startState.hidden = true;
       docGrid.hidden = false;
 
-      // 시작 화면이 레이아웃에서 제거된 뒤 새 문서를 화면 맨 위에 배치한다.
+      // 시작 화면이 레이아웃에서 제거된 뒤 주소에 #섹션이 있으면 그 위치로, 없으면 맨 위로 이동한다.
       requestAnimationFrame(() => {
-        window.scrollTo({ top: 0, behavior: "auto" });
+        const target = hashTarget();
+        if (target) target.scrollIntoView({ behavior: "instant" });
+        else window.scrollTo({ top: 0, behavior: "instant" });
       });
     }
 
+    function hashTarget() {
+      try {
+        return document.getElementById(decodeURIComponent(location.hash.slice(1)));
+      } catch {
+        return null;
+      }
+    }
+
+    async function drawDiagram(body, source) {
+      try {
+        const { svg } = await window.mermaid.render(`mermaid-${Date.now()}-${mermaidSeq++}`, source);
+        body.classList.remove("is-error");
+        body.innerHTML = svg;
+      } catch (err) {
+        body.classList.add("is-error");
+        body.textContent = `mermaid 렌더링 실패: ${err.message || err}\n\n${source}`;
+      }
+    }
+
+    // 테마가 바뀌면 문서는 그대로 두고 다이어그램만 다시 그린다(읽던 위치 유지).
+    async function redrawDiagrams() {
+      for (const card of content.querySelectorAll(".diagram-card")) {
+        await drawDiagram(card.querySelector(".diagram-body"), card.mermaidSource);
+      }
+    }
+
     // ```mermaid 코드블록을 감지해 SVG 다이어그램으로 렌더링한다.
-    // 실패 시(문법 오류 등) 원본 코드를 그대로 보여주는 코드카드로 되돌아간다.
+    // 실패 시(문법 오류 등) 오류 메시지와 원본 코드를 함께 보여준다.
     async function renderMermaidBlocks(root) {
       const blocks = [...root.querySelectorAll("pre > code.language-mermaid")];
       if (!blocks.length) return;
@@ -1195,23 +1261,17 @@
       for (const code of blocks) {
         const pre = code.closest("pre");
         const source = code.textContent;
-        const id = `mermaid-${Date.now()}-${mermaidSeq++}`;
 
         const card = document.createElement("div");
         card.className = "wide-block diagram-card";
+        card.mermaidSource = source;
         const toolbar = document.createElement("div");
         toolbar.className = "diagram-toolbar";
         toolbar.innerHTML = `<span>diagram · mermaid</span>`;
         const body = document.createElement("div");
         body.className = "diagram-body";
 
-        try {
-          const { svg } = await window.mermaid.render(id, source);
-          body.innerHTML = svg;
-        } catch (err) {
-          body.classList.add("is-error");
-          body.textContent = `mermaid 렌더링 실패: ${err.message || err}`;
-        }
+        await drawDiagram(body, source);
 
         card.append(toolbar, body);
         pre.parentNode.insertBefore(card, pre);
@@ -1392,15 +1452,10 @@
       themeIcon.innerHTML = dark
         ? '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42"></path>'
         : '<path d="M12 3a9 9 0 1 0 9 9c0-.5 0-.9-.1-1.4A7 7 0 0 1 12 3Z"></path>';
-      // 다크모드 전환 시 mermaid 테마도 갱신하고 현재 노트를 다시 렌더링한다.
+      // 다크모드 전환 시 mermaid 테마도 갱신하고 다이어그램을 다시 그린다.
       if (window.mermaid) {
-        window.mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: "strict",
-          theme: dark ? "dark" : "default",
-          fontFamily: "Inter, Pretendard, -apple-system, sans-serif"
-        });
-        if (currentFile) loadNote(currentFile).catch(showError);
+        window.mermaid.initialize(mermaidConfig());
+        redrawDiagrams();
       }
     }
 
@@ -1421,8 +1476,12 @@
 
     window.addEventListener("popstate", () => {
       const file = new URLSearchParams(location.search).get("note");
+      // 같은 노트 안에서 #섹션만 바뀐 경우에는 다시 불러오지 않는다.
+      if (file && file === currentFile) return;
       if (file) loadNote(file).catch(showError);
       else {
+        loadSeq++;
+        showLoading(false);
         currentFile = null;
         renderList(noteSearch.value);
         docGrid.hidden = true;
